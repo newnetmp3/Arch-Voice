@@ -19,14 +19,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ----------------------------------------------------------------- parameters
 NAME_TEXT = "LS1 Kelly"
-FONT = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"   # open letter shapes suit a 1/8in bit
+TRACKING = 0.08        # extra space between letters (in, before scaling to size)
 
 # Base (walnut or similar).  Blank must be pre-cut square to this size.
 BASE_L, BASE_W, BASE_T = 22.0, 7.0, 1.0       # X length, Y depth, Z thickness
 END_W = 0.75                                    # full-height end blocks
 CENTER_W = 6.0                                  # full-height center block
 N_SLOTS = 4                                     # coin slots per side, evenly spaced
-SLOT_D = 0.375                                  # slot depth (slot width = 1/4" bit)
+SLOT_D = 0.375                                  # slot depth
+SLOT_W = 6.0 / 25.4                             # slot width (2 passes of the ball nose)
 
 # Plaque (maple/cherry, contrasting).  Blank 6" x 7" x 1/2".
 PLQ_W, PLQ_H, PLQ_T = 5.25, 6.25, 0.50
@@ -43,11 +45,16 @@ TAB_W, TAB_H = 0.375, 0.125
 # (e.g. 0.8 for hard maple/walnut).  The Onefinity feed override works too.
 MM = 1 / 25.4
 FEED_SCALE = 1.0
-T1 = dict(name="6 mm 2-flute flat end mill [upcut or compression]", d=6.0 * MM,
-          feed=100.0, plunge=30.0, rpm=18000,
-          doc_pocket=0.13, doc_slot=0.13, doc_profile=0.135, stepover=0.45)
-T2 = dict(name="2 mm 2-flute flat end mill", d=2.0 * MM,
-          feed=45.0, plunge=12.0, rpm=24000, doc=0.06, stepover=0.40)
+T1 = dict(name="3.175 mm [1/8in] 2-flute BALL NOSE", d=3.175 * MM, ball=True,
+          feed=70.0, plunge=20.0, rpm=18000,
+          doc=0.0625,                 # 1.6 mm per pass
+          stepover_rough=0.60,        # hidden floors / roughing layers
+          stepover_finish=0.35,       # visible plaque background (~0.1 mm scallops)
+          doc_pocket=0.085,           # hidden pocket floor: 2.2 mm passes
+          stepover_pocket=0.75)       # hidden pocket floor: wide stepover
+USE_DETAIL_BIT = False       # True = extra file B with a smaller flat bit (T2)
+T2 = dict(name="2 mm 2-flute flat end mill [OPTIONAL detail]", d=2.0 * MM, ball=False,
+          feed=40.0, plunge=12.0, rpm=24000, doc=0.06, stepover=0.40)
 # A 1.5 mm detail bit also works: d=1.5*MM, feed=35, doc=0.045
 for _t in (T1, T2):
     _t["feed"] *= FEED_SCALE
@@ -324,15 +331,26 @@ def crossed_keys():
     return unary_union([k1, k2]).buffer(0)
 
 
-def text_shape(s, font):
-    tp = TextPath((0, 0), s, size=1.0, prop=FontProperties(fname=font))
+def _glyph(ch, font):
+    tp = TextPath((0, 0), ch, size=1.0, prop=FontProperties(fname=font, size=1.0))
     shape = Polygon()
     for poly in tp.to_polygons():
         if len(poly) < 3:
             continue
-        p = Polygon(poly).buffer(0)
-        shape = shape.symmetric_difference(p)
+        shape = shape.symmetric_difference(Polygon(poly).buffer(0))
     return shape.buffer(0)
+
+
+def text_shape(s, font, tracking=0.0):
+    from matplotlib.textpath import text_to_path
+    prop = FontProperties(fname=font, size=1.0)
+    parts, x = [], 0.0
+    for ch in s:
+        w = text_to_path.get_text_width_height_descent(ch, prop, ismath=False)[0]
+        if ch != " ":
+            parts.append(affinity.translate(_glyph(ch, font), x, 0))
+        x += w + tracking
+    return unary_union(parts).buffer(0)
 
 
 def fit_into(geom, x0, y0, x1, y1):
@@ -355,10 +373,12 @@ def plaque_jobs():
     plaque = rounded_rect(cx, cy, PLQ_W, PLQ_H, PLQ_CORNER_R)
     px0, py0 = cx - PLQ_W / 2, cy - PLQ_H / 2
     keys = fit_into(crossed_keys(), px0 + 0.45, py0 + 1.75, px0 + PLQ_W - 0.45, py0 + PLQ_H - 0.30)
-    txt = text_shape(NAME_TEXT, FONT)
+    txt = text_shape(NAME_TEXT, FONT, TRACKING)
     b = txt.bounds
-    # cap height ~0.72 em for this font; aim for ~0.75" caps, limit width
-    sc = min(0.75 / 0.72, (PLQ_W - 0.7) / (b[2] - b[0]))
+    Lb = _glyph("L", FONT).bounds
+    cap = Lb[3] - Lb[1]
+    # aim for ~0.75" caps, limited by plaque width
+    sc = min(0.75 / cap, (PLQ_W - 0.7) / (b[2] - b[0]))
     txt = affinity.scale(txt, sc, sc, origin=(0, 0))
     b = txt.bounds
     txt = affinity.translate(txt, cx - (b[0] + b[2]) / 2, py0 + 0.40 - b[1])
@@ -371,14 +391,16 @@ def plaque_jobs():
              "Long side 7in runs along Y, front-to-back"]
 
     # --- file A: 6 mm: clear background, then cut out with tabs
-    g = GCode("PLAQUE A of 2 - 6mm: clear background + cut out with tabs", T1,
-              notes + [f"Cuts {PLQ_T + 0.02:.3f} in deep at the outline - use a spoilboard",
+    g = GCode("PLAQUE - 1/8 ball nose: background + cut out with tabs", T1,
+              notes + [f"Cuts {PLQ_T + 0.03:.3f} in deep at the outline - bit needs 14mm+ flute length",
                        "Keep clamps outside the plaque outline + 1/2in"])
     allowed = bg.buffer(-R + 1e-4, join_style=1)
     prev = 0.0
-    for z in depth_layers(RELIEF_D, T1['doc_pocket']):
+    layers = depth_layers(RELIEF_D, T1['doc'])
+    for z in layers:
         g.comment(f"background layer Z{z:.4f}")
-        rings = [rr for level in offset_pocket_rings(bg, R, T1['d'] * T1['stepover'])
+        so = T1['stepover_finish'] if z == layers[-1] else T1['stepover_rough']
+        rings = [rr for level in offset_pocket_rings(bg, R, T1['d'] * so)
                  for rr in level]
         cut_rings_linked(g, rings, z, prev, allowed, ramp_len=0.75)
         prev = z
@@ -396,37 +418,45 @@ def plaque_jobs():
                 return tab_top
         return -99
     prev = 0.0
-    for z in depth_layers(PLQ_T + 0.02, T1['doc_profile']):
+    for z in depth_layers(PLQ_T + 0.03, T1['doc']):
         cut_closed(g, list(path.coords), z, prev, ramp_len=2.0,
                    floor_fn=floor_fn if z < tab_top else None)
         prev = z
-    g.finish(os.path.join(HERE, "plaque_A_6mm_background_and_cutout.nc"))
+    g.finish(os.path.join(HERE, "plaque_ballnose_background_and_cutout.nc"))
     jobs = [g]
 
-    # --- file B: 2 mm detail, only where the 6 mm could not reach
-    g2 = GCode("PLAQUE B of 2 - 2mm: detail in tight spots", T2,
-               notes + ["Run AFTER file A. Plaque is held by tabs - do not unclamp.",
-                        "Re-zero Z on TOP of the stock - an uncut corner - after tool change"])
-    cleared = bg.buffer(-R, join_style=1).buffer(R, join_style=1)
-    rest = bg.difference(cleared.buffer(-0.003))
-    rest = unary_union([p_ for p_ in getattr(rest, "geoms", [rest]) if p_.area > 2e-5])
-    clip = rest.buffer(r + 0.01)
-    allowed2 = bg.buffer(-r + 1e-4, join_style=1)
-    segs = []
-    d = r
-    while d <= R + r:
-        for rr in rings_of(bg.buffer(-d, join_style=1)):
-            for ln in lines_of(LineString(rr).intersection(clip)):
-                if LineString(ln).length > 0.01:
-                    segs.append(ln)
-        d += T2['d'] * T2['stepover']
-    prev = 0.0
-    for z in depth_layers(RELIEF_D, T2['doc']):
-        g2.comment(f"layer Z{z:.4f}")
-        cut_opens_linked(g2, segs, z, prev, allowed2)
-        prev = z
-    g2.finish(os.path.join(HERE, "plaque_B_2mm_detail.nc"))
-    jobs.append(g2)
+    if USE_DETAIL_BIT:
+        # --- file B: 2 mm detail, only where the 6 mm could not reach
+        g2 = GCode("PLAQUE B of 2 - OPTIONAL 2mm flat: crisp corners + square wall bottoms", T2,
+                   notes + ["Run AFTER file A. Plaque is held by tabs - do not unclamp.",
+                            "Re-zero Z on TOP of the stock - an uncut corner - after tool change"])
+        cleared = bg.buffer(-R, join_style=1).buffer(R, join_style=1)
+        rest = bg.difference(cleared.buffer(-0.003))
+        rest = unary_union([p_ for p_ in getattr(rest, "geoms", [rest]) if p_.area > 2e-5])
+        clip = rest.buffer(r + 0.01)
+        allowed2 = bg.buffer(-r + 1e-4, join_style=1)
+        segs = []
+        d = r
+        while d <= R + r:
+            for rr in rings_of(bg.buffer(-d, join_style=1)):
+                for ln in lines_of(LineString(rr).intersection(clip)):
+                    if LineString(ln).length > 0.01:
+                        segs.append(ln)
+            d += T2['d'] * T2['stepover']
+        prev = 0.0
+        for z in depth_layers(RELIEF_D, T2['doc']):
+            g2.comment(f"corners layer Z{z:.4f}")
+            cut_opens_linked(g2, segs, z, prev, allowed2)
+            prev = z
+        g2.comment("square up the ball-nose fillet along every wall, final depth")
+        fr, d = [], r
+        while d < R + 1e-6:
+            fr += rings_of(bg.buffer(-d, join_style=1))
+            d += T2['d'] * T2['stepover']
+        g2.tool = dict(g2.tool, feed=T2['feed'] * 0.8)
+        cut_rings_linked(g2, fr, -RELIEF_D, -RELIEF_D + R, allowed2, ramp_len=0.3)
+        g2.finish(os.path.join(HERE, "plaque_B_2mm_detail_optional.nc"))
+        jobs.append(g2)
     return jobs, plaque, design
 
 
@@ -439,7 +469,7 @@ def base_job():
     notes = [f"BASE stock {BASE_L} x {BASE_W} x {BASE_T} in, pre-cut square",
              "ORIGIN X0 Y0 = FRONT-LEFT corner of stock, Z0 = TOP of stock",
              "Long side along X. Front is Y0."]
-    g = GCode("BASE - coin slots and plaque pocket, 6mm end mill", T1, notes)
+    g = GCode("BASE - coin slots and plaque pocket, 1/8 ball nose", T1, notes)
 
     # 1. coin slots: snake order, ramping end-to-end with the tool kept down
     g.comment("COIN SLOTS")
@@ -447,17 +477,23 @@ def base_job():
     for i in range(N_SLOTS):
         secs = sections if i % 2 == 0 else sections[::-1]
         jobs_ += [(pitch * (i + 0.5), xa + R, xb - R) for xa, xb in secs]
+    off = max(0.0, (SLOT_W - T1['d']) / 2)
+    sf = T1['feed'] * 0.85
     for yc, x0, x1 in jobs_:
         cur = (g.x if g.x is not None else 0.0, g.y if g.y is not None else 0.0)
         if math.dist(cur, (x1, yc)) < math.dist(cur, (x0, yc)):
             x0, x1 = x1, x0
-        g.rapid_to(x0, yc)
+        ya, yb_ = yc - off, yc + off
+        g.rapid_to(x0, ya)
         _descend_to(g, 0.0)
-        fwd = True
-        for z in depth_layers(SLOT_D, T1['doc_slot']):
-            g.feed(x1 if fwd else x0, yc, z, T1['feed'] * 0.8)
-            fwd = not fwd
-        g.feed(x1 if fwd else x0, yc, -SLOT_D, T1['feed'] * 0.8)   # flat clean-up
+        for z in depth_layers(SLOT_D, T1['doc']):
+            g.feed(x0, ya, g.z, sf)                 # step back to lane A
+            g.feed(x1, ya, z, sf)                   # ramp down along lane A
+            if off > 0:
+                g.feed(x1, yb_, z, sf)              # step over to lane B
+            g.feed(x0, yb_, z, sf)                  # flat back along lane B
+        g.feed(x0, ya, -SLOT_D, sf)
+        g.feed(x1, ya, -SLOT_D, sf)                 # flatten lane A ramp
         g._emit("G0", z=SAFE_Z)
 
     # 2. pocket for plaque in center block
@@ -465,13 +501,13 @@ def base_job():
     pocket = rounded_rect(BASE_L / 2, BASE_W / 2, PLQ_W + 2 * POCKET_CLEAR,
                           PLQ_H + 2 * POCKET_CLEAR, PLQ_CORNER_R + POCKET_CLEAR)
     allowed = pocket.buffer(-R + 1e-4, join_style=1)
-    rings = [rr for level in offset_pocket_rings(pocket, R, T1['d'] * T1['stepover'])
+    rings = [rr for level in offset_pocket_rings(pocket, R, T1['d'] * T1['stepover_pocket'])
              for rr in level]
     prev = 0.0
     for z in depth_layers(POCKET_D, T1['doc_pocket']):
         cut_rings_linked(g, rings, z, prev, allowed, ramp_len=1.0)
         prev = z
-    g.finish(os.path.join(HERE, "base_slots_pocket_6mm.nc"))
+    g.finish(os.path.join(HERE, "base_slots_pocket_ballnose.nc"))
     return g
 
 
@@ -483,7 +519,9 @@ def simulate(gcodes, w, h, top_z, res, start=None):
         rad = g.tool['d'] / 2
         k = int(math.ceil(rad / res))
         oy, ox = np.mgrid[-k:k + 1, -k:k + 1]
-        disk = (ox * res) ** 2 + (oy * res) ** 2 <= rad ** 2 + 1e-9
+        rr2 = (ox * res) ** 2 + (oy * res) ** 2
+        disk = rr2 <= rad ** 2 + 1e-9
+        lift = (rad - np.sqrt(np.maximum(rad ** 2 - rr2, 0))) if g.tool.get("ball") else np.zeros_like(rr2)
         for x0, y0, z0, x1, y1, z1, f in g.moves:
             if f is None or min(z0, z1) >= 0:
                 continue
@@ -498,7 +536,8 @@ def simulate(gcodes, w, h, top_z, res, start=None):
                     continue
                 sub = hm[a0:a1, b0:b1]
                 m = disk[a0 - i0:a1 - i0, b0 - j0:b1 - j0]
-                sub[m] = np.minimum(sub[m], z)
+                lf = lift[a0 - i0:a1 - i0, b0 - j0:b1 - j0]
+                sub[m] = np.minimum(sub[m], z + lf[m])
     return hm
 
 
@@ -525,7 +564,7 @@ def render(hm, res, path, title, crop=None):
 if __name__ == "__main__":
     pj, plaque, design = plaque_jobs()
     bj = base_job()
-    for g, fn in [(pj[0], "plaque A"), (pj[1], "plaque B"), (bj, "base")]:
+    for g, fn in [(j, f"plaque {'AB'[i]}") for i, j in enumerate(pj)] + [(bj, "base")]:
         print(f"{fn}: {len(g.lines)} lines, est. {g.run_time_min():.0f} min")
     import sys
     if "--nosim" not in sys.argv:
