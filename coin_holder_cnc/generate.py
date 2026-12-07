@@ -222,29 +222,33 @@ def ellipse(cx, cy, rx, ry, n=96):
                      cy + ry * math.sin(2 * math.pi * k / n)) for k in range(n)])
 
 
-def one_key(L=4.4):
-    """Key standing vertical: bit at bottom (y=0, pointing +x), bow at top."""
-    sw = 0.22
-    bow_w, bow_h, hole_w, hole_h = 1.05, 0.85, 0.58, 0.40
-    bcy = L - bow_h / 2
-    bow = ellipse(0, bcy, bow_w / 2, bow_h / 2).difference(
-        ellipse(0, bcy, hole_w / 2, hole_h / 2))
-    shaft = box(-sw / 2, 0.0, sw / 2, bcy - hole_h / 2 + 0.02)
-    yb = bcy - bow_h / 2
-    collar1 = box(-0.20, yb - 0.30, 0.20, yb - 0.16)
-    collar2 = box(-0.16, yb - 0.50, 0.16, yb - 0.40)
-    tip = Point(0, 0.0).buffer(sw / 2, 48)
-    x0, x1 = sw / 2 - 0.02, sw / 2 + 0.58
-    bit = box(x0, 0.0, x1, 0.70)
-    bit = bit.difference(box(x1 - 0.24, 0.24, x1 + 1, 0.35))   # ward notches
-    bit = bit.difference(box(x1 - 0.13, 0.48, x1 + 1, 0.58))
-    bit = bit.difference(box(x0 + 0.24, -1, x0 + 0.35, 0.13))
-    k = unary_union([bow, shaft, collar1, collar2, tip, bit])
-    return affinity.translate(k, 0, -L / 2)
+def one_key(L=4.6):
+    """US Navy LS (Logistics Specialist) key, standing vertical:
+    E-shaped comb bit at bottom (y=0, teeth opening toward +x),
+    elongated rounded-rectangle bow at top."""
+    sw = 0.26                                   # shaft width
+    bow_len, bow_w = 1.75, 0.95                 # bow outside
+    wall = 0.25                                 # bow wall thickness
+    y_top = L - bow_w / 2
+    y_bot = L - bow_len + bow_w / 2
+    bow_out = LineString([(0, y_bot), (0, y_top)]).buffer(bow_w / 2, quad_segs=24)
+    bow_in = LineString([(0, y_bot), (0, y_top)]).buffer(bow_w / 2 - wall, quad_segs=24)
+    bow = bow_out.difference(bow_in)
+    shaft = box(-sw / 2, 0.0, sw / 2, y_bot - bow_w / 2 + wall / 2)
+    # comb bit: 3 teeth, 2 slots opening outward (+x)
+    bit_len, bit_w = 0.80, 0.62
+    x0, x1 = sw / 2 - 0.02, sw / 2 + bit_w
+    bit = box(x0, 0.0, x1, bit_len)
+    slot_w, slot_depth = 0.13, 0.36
+    for yc in (bit_len * 0.30, bit_len * 0.66):
+        bit = bit.difference(box(x1 - slot_depth, yc - slot_w / 2, x1 + 1, yc + slot_w / 2))
+    k = unary_union([bow, shaft, bit])
+    y_cross = y_bot - bow_w / 2 - 0.45          # keys cross just below the bows
+    return affinity.translate(k, 0, -y_cross)
 
 
 def crossed_keys():
-    k1 = affinity.rotate(one_key(), 33, origin=(0, 0))
+    k1 = affinity.rotate(one_key(), 45, origin=(0, 0))
     k2 = affinity.scale(k1, -1, 1, origin=(0, 0))
     return unary_union([k1, k2]).buffer(0)
 
