@@ -5,13 +5,13 @@ All files use **inches** (G20) and absolute coordinates. They are plain G-code f
 ## Parts
 | Part | Wood | Blank size (X × Y × Z) |
 |---|---|---|
-| Base (4 stepped coin rows, full-height ends and center) | Walnut | 22 × 7 × 1-3/4 |
+| Base (flat, 4 coin slots each side of the plaque) | Walnut | 22 × 7 × 1 |
 | Center plaque (raised crossed keys + "LS1 Kelly") | Maple or cherry | 6 × 7 × 1/2 |
 
 Finished plaque: 5-1/4 × 6-1/4 × 1/2. It glues into a 1/4" deep pocket in the base and stands 1/4" proud.
 
 ## Zero (every file)
-- **X0 Y0** = front-left corner of the blank. For the base, the long side runs along X and the low front step is at Y0.
+- **X0 Y0** = front-left corner of the blank. For the base, the long side runs along X and the front edge is at Y0.
 - **Z0** = top of the blank.
 - After every tool change, re-zero Z on an uncut spot on top of the blank.
 
@@ -21,22 +21,22 @@ Finished plaque: 5-1/4 × 6-1/4 × 1/2. It glues into a 1/4" deep pocket in the 
 | 1 | `plaque_1_background_quarter_inch.nc` | 1/4" flat end mill | ~12 min |
 | 2 | `plaque_2_detail_sixteenth_inch.nc` | 1/16" flat end mill | ~34 min |
 | 3 | `plaque_3_cutout_quarter_inch.nc` | 1/4" flat end mill | ~2 min |
-| 4 | `base_steps_slots_pocket_quarter_inch.nc` | 1/4" flat end mill | ~75 min |
+| 4 | `base_slots_pocket_quarter_inch.nc` | 1/4" flat end mill | ~21 min |
 
 The times are estimates from feed rates. Feeds: 60 ipm for the 1/4" bit and 30 ipm for the 1/16" bit, with conservative depth per pass. Set the router to about 18–20k RPM (dial 4–5 on a Makita).
 
 ## Base geometry
-- Four rows, 1-3/4" deep each, each one 3/8" higher than the row in front of it.
-- Each row has a 1/4" wide × 1/4" deep coin slot along the back edge, so coins lean against the next step up.
-- The back row's slot is centered at Y = 6".
-- Coin sections run X 0.75–8.0 and X 14.0–21.25. The 3/4" end blocks and the 6" center block stay at full height.
+- Flat top, 1" thick.
+- 4 coin slots on each side of the plaque, evenly spaced 1-3/4" apart (centers at Y = 7/8", 2-5/8", 4-3/8", 6-1/8").
+- Each slot is 1/4" wide × 3/8" deep and runs from X 0.75–8.0 (left) and X 14.0–21.25 (right).
+- The plaque pocket is in the center, 1/4" deep.
 
 ## Workholding notes
-- On the base job, the bit enters from **in front of** the blank (Y < 0) and the collet runs close to the end blocks. Don't clamp the front edge or the ends. Use painter's tape + CA glue or double-sided tape, with screws or stops at the back edge only.
+- The base job stays inside the blank, so clamps on the ends or edges are fine. Keep them out of the slot rows and the center pocket.
 - The plaque cut-out uses 4 tabs that are 0.1" tall. It cuts 0.02" into the spoilboard.
 
 ## Finishing
-- Round over the tops of the end blocks if you like, then sand.
+- Round over the top edges with a router if you like, then sand.
 - Paint or stain the plaque background (optional). A dark background makes the raised keys and name stand out.
 - Glue the plaque into the pocket, then finish with oil or poly.
 

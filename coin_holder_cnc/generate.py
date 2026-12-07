@@ -22,14 +22,11 @@ NAME_TEXT = "LS1 Kelly"
 FONT = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
 
 # Base (walnut or similar).  Blank must be pre-cut square to this size.
-BASE_L, BASE_W, BASE_T = 22.0, 7.0, 1.75      # X length, Y depth, Z thickness
+BASE_L, BASE_W, BASE_T = 22.0, 7.0, 1.0       # X length, Y depth, Z thickness
 END_W = 0.75                                    # full-height end blocks
 CENTER_W = 6.0                                  # full-height center block
-N_TIERS = 4                                     # coin rows, front -> back
-STEP_H = 0.375                                  # height of each step
-SLOT_W_TOOL = 0.25                              # slot = one pass of 1/4" bit
-SLOT_D = 0.25                                   # slot depth below tier top
-BACK_SLOT_Y = 6.0                               # slot centerline on top tier
+N_SLOTS = 4                                     # coin slots per side, evenly spaced
+SLOT_D = 0.375                                  # slot depth (slot width = 1/4" bit)
 
 # Plaque (maple/cherry, contrasting).  Blank 6" x 7" x 1/2".
 PLQ_W, PLQ_H, PLQ_T = 5.25, 6.25, 0.50
@@ -390,51 +387,27 @@ def _order_tagged(paths):
 # ----------------------------------------------------------------- base job
 def base_job():
     R = T1['d'] / 2
-    tier_d = BASE_W / N_TIERS
-    tops = [-(N_TIERS - 1 - i) * STEP_H for i in range(N_TIERS)]  # front lowest
+    pitch = BASE_W / N_SLOTS
     sections = [(END_W, (BASE_L - CENTER_W) / 2),
                 ((BASE_L + CENTER_W) / 2, BASE_L - END_W)]
     notes = [f"BASE stock {BASE_L} x {BASE_W} x {BASE_T} in (pre-cut square)",
              "ORIGIN X0 Y0 = FRONT-LEFT corner of stock, Z0 = TOP of stock",
-             "Long side along X. Front (low step) is Y0.",
-             "Tool leaves the stock past the front edge (Y<0) - keep that edge clear of clamps"]
-    g = GCode("BASE - steps, coin slots, plaque pocket (1/4in end mill)", T1, notes)
+             "Long side along X. Front is Y0."]
+    g = GCode("BASE - coin slots and plaque pocket (1/4in end mill)", T1, notes)
 
-    # 1. stepped tiers: zigzag along Y, starting in air in front of the stock
-    g.comment("STEPS")
-    max_d = -min(tops)
-    for z in depth_layers(max_d, 0.1875):
-        n_cleared = sum(1 for t in tops if t <= z + 1e-6)
-        yb = n_cleared * tier_d
-        if n_cleared == 0:
-            continue
-        for xa, xb in sections:
-            xs = list(np.arange(xa + R, xb - R, 0.10)) + [xb - R]
-            y_lo, y_hi = -0.30, yb - R
-            g.rapid_to(xs[0], y_lo)
-            g.plunge(z)
-            up = True
-            for i, x in enumerate(xs):
-                if i > 0:
-                    g.feed(x, g.y, z)
-                g.feed(x, y_hi if up else y_lo, z)
-                up = not up
-            g._emit("G0", z=SAFE_Z)
-
-    # 2. coin slots: ramp back and forth along the slot
+    # 1. coin slots: N evenly spaced per side, ramped back and forth
     g.comment("COIN SLOTS")
-    for i, top in enumerate(tops):
-        yc = (i + 1) * tier_d - R if i < N_TIERS - 1 else BACK_SLOT_Y
+    for i in range(N_SLOTS):
+        yc = pitch * (i + 0.5)
         for xa, xb in sections:
             x0, x1 = xa + R, xb - R
             g.rapid_to(x0, yc)
-            g.plunge(top + 0.02)
-            zs = depth_layers(SLOT_D, 0.0625)
+            g.plunge(0.02)
             fwd = True
-            for z in zs:
-                g.feed(x1 if fwd else x0, yc, top + z, 50.0)
+            for z in depth_layers(SLOT_D, 0.0625):
+                g.feed(x1 if fwd else x0, yc, z, 50.0)
                 fwd = not fwd
-            g.feed(x1 if fwd else x0, yc, top - SLOT_D, 50.0)   # flat clean-up
+            g.feed(x1 if fwd else x0, yc, -SLOT_D, 50.0)   # flat clean-up
             g._emit("G0", z=SAFE_Z)
 
     # 3. pocket for plaque in center block
@@ -448,7 +421,7 @@ def base_job():
             for rr in level:
                 cut_closed(g, rr, z, prev + 0.01, ramp_len=1.0)
         prev = z
-    g.finish(os.path.join(HERE, "base_steps_slots_pocket_quarter_inch.nc"))
+    g.finish(os.path.join(HERE, "base_slots_pocket_quarter_inch.nc"))
     return g
 
 
