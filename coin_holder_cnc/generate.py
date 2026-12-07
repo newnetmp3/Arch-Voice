@@ -222,6 +222,9 @@ def ellipse(cx, cy, rx, ry, n=96):
                      cy + ry * math.sin(2 * math.pi * k / n)) for k in range(n)])
 
 
+BOW_GAP_C = 0.75   # crossing-to-bow distance; keeps ~0.2in gap between bows
+
+
 def one_key(L=4.6):
     """US Navy LS (Logistics Specialist) key, standing vertical:
     E-shaped comb bit at bottom (y=0, teeth opening toward +x),
@@ -229,12 +232,14 @@ def one_key(L=4.6):
     sw = 0.26                                   # shaft width
     bow_len, bow_w = 1.75, 0.95                 # bow outside
     wall = 0.25                                 # bow wall thickness
-    y_top = L - bow_w / 2
-    y_bot = L - bow_len + bow_w / 2
-    bow_out = LineString([(0, y_bot), (0, y_top)]).buffer(bow_w / 2, quad_segs=24)
-    bow_in = LineString([(0, y_bot), (0, y_top)]).buffer(bow_w / 2 - wall, quad_segs=24)
+    # bow lies crosswise to the shaft (T-shape): long axis along local x
+    ha = (bow_len - bow_w) / 2
+    yc = L - bow_w / 2
+    bow_out = LineString([(-ha, yc), (ha, yc)]).buffer(bow_w / 2, quad_segs=24)
+    bow_in = LineString([(-ha, yc), (ha, yc)]).buffer(bow_w / 2 - wall, quad_segs=24)
     bow = bow_out.difference(bow_in)
-    shaft = box(-sw / 2, 0.0, sw / 2, y_bot - bow_w / 2 + wall / 2)
+    y_bot = yc
+    shaft = box(-sw / 2, 0.0, sw / 2, yc - bow_w / 2 + wall / 2)
     # comb bit: 3 teeth, 2 slots opening outward (+x)
     bit_len, bit_w = 0.80, 0.62
     x0, x1 = sw / 2 - 0.02, sw / 2 + bit_w
@@ -243,7 +248,7 @@ def one_key(L=4.6):
     for yc in (bit_len * 0.30, bit_len * 0.66):
         bit = bit.difference(box(x1 - slot_depth, yc - slot_w / 2, x1 + 1, yc + slot_w / 2))
     k = unary_union([bow, shaft, bit])
-    y_cross = y_bot - bow_w / 2 - 0.45          # keys cross just below the bows
+    y_cross = y_bot - bow_w / 2 - BOW_GAP_C     # keys cross just below the bows
     return affinity.translate(k, 0, -y_cross)
 
 
