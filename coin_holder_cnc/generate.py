@@ -35,14 +35,24 @@ PLQ_STOCK_W, PLQ_STOCK_H = 6.0, 7.0
 RELIEF_D = 0.125                                # background depth (design raised)
 POCKET_D = 0.25                                 # plaque pocket depth in base
 POCKET_CLEAR = 0.008                            # per side fit clearance
-TAB_W, TAB_H = 0.30, 0.10
+TAB_W, TAB_H = 0.375, 0.125
 
-# Tools
-T1 = dict(name='1/4" 2-flute flat end mill (upcut or compression)', d=0.25,
-          feed=60.0, plunge=15.0, rpm=18000)
-T2 = dict(name='1/16" 2-flute flat end mill', d=0.0625,
-          feed=30.0, plunge=8.0, rpm=20000)
-SAFE_Z = 0.25
+# Tools: METRIC bits (G-code itself stays in inches).
+# Feeds are set for semi-hardwoods (poplar, alder, soft maple, cherry);
+# they are also fine for pine.  FEED_SCALE scales every feed at once
+# (e.g. 0.8 for hard maple/walnut).  The Onefinity feed override works too.
+MM = 1 / 25.4
+FEED_SCALE = 1.0
+T1 = dict(name="6 mm 2-flute flat end mill [upcut or compression]", d=6.0 * MM,
+          feed=100.0, plunge=30.0, rpm=18000,
+          doc_pocket=0.13, doc_slot=0.13, doc_profile=0.135, stepover=0.45)
+T2 = dict(name="2 mm 2-flute flat end mill", d=2.0 * MM,
+          feed=45.0, plunge=12.0, rpm=24000, doc=0.06, stepover=0.40)
+# A 1.5 mm detail bit also works: d=1.5*MM, feed=35, doc=0.045
+for _t in (T1, T2):
+    _t["feed"] *= FEED_SCALE
+    _t["plunge"] *= FEED_SCALE
+SAFE_Z = 0.10          # rapid height inside a job (nothing on top of the work!)
 CLEAR_Z = 1.0
 
 
@@ -54,7 +64,7 @@ def _clean(t):
 class GCode:
     def __init__(self, title, tool, notes):
         self.tool = tool
-        self.lines = [f"({_clean(title)})", f"(TOOL: {_clean(tool['name'])}, dia {tool['d']:.4f} in)"]
+        self.lines = [f"({_clean(title)})", f"(TOOL: {_clean(tool['name'])}, dia {tool['d']*25.4:.2f} mm = {tool['d']:.4f} in)"]
         self.lines += [f"({_clean(n)})" for n in notes]
         self.lines += ["G20 G90 G17 G94 (inches, absolute, XY plane, units/min)",
                        f"G0 Z{CLEAR_Z:.4f}",
@@ -118,8 +128,15 @@ def densify(coords, step=0.05):
     return out
 
 
+def _descend_to(g, z_from):
+    """Rapid down to just above the already-cut floor."""
+    if g.z > z_from + 0.02:
+        g._emit("G0", z=z_from + 0.02)
+
+
 def cut_closed(g, coords, z, z_from, ramp_len=1.0, floor_fn=None):
-    """Cut a closed loop at depth z, ramping in from z_from along the path."""
+    """Cut a closed loop at depth z, ramping in from z_from along the path.
+    Leaves the tool down at the end (caller decides on retract)."""
     pts = densify(list(coords), 0.03)
     if math.dist(pts[0], pts[-1]) > 1e-6:
         pts.append(pts[0])
@@ -129,32 +146,82 @@ def cut_closed(g, coords, z, z_from, ramp_len=1.0, floor_fn=None):
         return
     rl = min(ramp_len, per * 0.5)
     g.rapid_to(*pts[0])
-    g._emit("G1", z=z_from + 0.0, f=g.tool['plunge'])
-    s = 0.0
+    _descend_to(g, z_from)
     def zf(sv, full):
         zz = z if full else z_from + (z - z_from) * min(1.0, sv / rl)
         if floor_fn is not None:
             zz = max(zz, floor_fn(sv % per))
         return zz
-    # loop once with ramp, then re-cut ramp section at full depth
+    s_ = 0.0
     for i in range(1, len(pts)):
-        s += seg[i - 1]
-        g.feed(pts[i][0], pts[i][1], zf(s, False))
-    s2 = 0.0
-    for i in range(1, len(pts)):
-        s2 += seg[i - 1]
-        g.feed(pts[i][0], pts[i][1], zf(s2, True))
-        if s2 >= rl:
+        s_ += seg[i - 1]
+        g.feed(pts[i][0], pts[i][1], zf(s_, False))
+    s_ = 0.0
+    for i in range(1, len(pts)):            # re-cut ramp section at full depth
+        s_ += seg[i - 1]
+        g.feed(pts[i][0], pts[i][1], zf(s_, True))
+        if s_ >= rl:
             break
+
+
+def _rotate_ring(ring, p):
+    pts = list(ring)
+    if math.dist(pts[0], pts[-1]) < 1e-9:
+        pts = pts[:-1]
+    arr = np.asarray(pts)
+    i = int(np.argmin(((arr - p) ** 2).sum(1)))
+    pts = pts[i:] + pts[:i]
+    return pts + [pts[0]]
+
+
+def _link_ok(g, z, target, allowed, max_link):
+    if g.x is None or abs(g.z - z) > 1e-6:
+        return False
+    d = math.dist((g.x, g.y), target)
+    if d < 1e-6:
+        return True
+    if max_link is not None and d > max_link:
+        return False
+    return allowed.covers(LineString([(g.x, g.y), target]))
+
+
+def cut_rings_linked(g, rings, z, z_from, allowed, ramp_len, max_link=None):
+    """Greedy nearest-ring order; stays down and feeds straight to the next
+    ring whenever that link stays inside the area being cleared."""
+    rem = [np.asarray(r) for r in rings if len(r) > 2]
+    while rem:
+        cur = np.array([g.x if g.x is not None else 0.0, g.y if g.y is not None else 0.0])
+        dists = [((r - cur) ** 2).sum(1).min() for r in rem]
+        k = int(np.argmin(dists))
+        ring = _rotate_ring([tuple(p) for p in rem.pop(k)], cur)
+        if _link_ok(g, z, ring[0], allowed, max_link):
+            g.feed(ring[0][0], ring[0][1], z)
+            for p in ring[1:]:
+                g.feed(p[0], p[1], z)
+        else:
+            cut_closed(g, ring, z, z_from, ramp_len)
     g._emit("G0", z=SAFE_Z)
 
 
-def cut_open(g, coords, z):
-    pts = densify(list(coords), 0.5)
-    g.rapid_to(*pts[0])
-    g.plunge(z)
-    for p in pts[1:]:
-        g.feed(p[0], p[1], z)
+def cut_opens_linked(g, segs, z, z_from, allowed, max_link=0.4):
+    rem = [list(s_) for s_ in segs if len(s_) > 1]
+    while rem:
+        cur = (g.x if g.x is not None else 0.0, g.y if g.y is not None else 0.0)
+        best, bk, rev = 1e9, 0, False
+        for k, s_ in enumerate(rem):
+            d0, d1 = math.dist(cur, s_[0]), math.dist(cur, s_[-1])
+            if d0 < best: best, bk, rev = d0, k, False
+            if d1 < best: best, bk, rev = d1, k, True
+        seg = rem.pop(bk)
+        if rev: seg = seg[::-1]
+        if _link_ok(g, z, seg[0], allowed, max_link):
+            g.feed(seg[0][0], seg[0][1], z)
+        else:
+            g.rapid_to(*seg[0])
+            _descend_to(g, z_from)
+            g.plunge(z)
+        for p in seg[1:]:
+            g.feed(p[0], p[1], z)
     g._emit("G0", z=SAFE_Z)
 
 
@@ -301,87 +368,66 @@ def plaque_jobs():
     bg = plaque.buffer(R + 0.06).difference(design)
     notes = [f"PLAQUE stock {PLQ_STOCK_W} x {PLQ_STOCK_H} x {PLQ_T} in",
              "ORIGIN X0 Y0 = front-left corner of stock, Z0 = TOP of stock",
-             "Long side (7in) runs along Y (front-to-back)"]
+             "Long side 7in runs along Y, front-to-back"]
 
-    # --- job 1: 1/4 clear background
-    g = GCode("PLAQUE 1 of 3 - clear background with 1/4in", T1, notes)
+    # --- file A: 6 mm: clear background, then cut out with tabs
+    g = GCode("PLAQUE A of 2 - 6mm: clear background + cut out with tabs", T1,
+              notes + [f"Cuts {PLQ_T + 0.02:.3f} in deep at the outline - use a spoilboard",
+                       "Keep clamps outside the plaque outline + 1/2in"])
+    allowed = bg.buffer(-R + 1e-4, join_style=1)
     prev = 0.0
-    for z in depth_layers(RELIEF_D, 0.0625):
-        g.comment(f"layer Z{z:.4f}")
-        rings = [rr for level in offset_pocket_rings(bg, R, 0.10) for rr in level]
-        for rr in nn_order(rings, lambda c: c[0]):
-            cut_closed(g, rr, z, prev + 0.01, ramp_len=0.75)
+    for z in depth_layers(RELIEF_D, T1['doc_pocket']):
+        g.comment(f"background layer Z{z:.4f}")
+        rings = [rr for level in offset_pocket_rings(bg, R, T1['d'] * T1['stepover'])
+                 for rr in level]
+        cut_rings_linked(g, rings, z, prev, allowed, ramp_len=0.75)
         prev = z
-    g.finish(os.path.join(HERE, "plaque_1_background_quarter_inch.nc"))
-    jobs = [g]
-
-    # --- job 2: 1/16 detail (rest machining + wall finish)
-    g2 = GCode("PLAQUE 2 of 3 - detail/cleanup with 1/16in", T2,
-               notes + ["Re-zero Z on TOP of stock (an uncut corner) after tool change"])
-    cleared = bg.buffer(-R, join_style=1).buffer(R, join_style=1)
-    rest = bg.difference(cleared.buffer(-0.003))
-    clip = rest.buffer(r + 0.01)
-    paths = []
-    d = r
-    first = True
-    while d <= R + 0.03:
-        sh = bg.buffer(-d, join_style=1)
-        for rr in rings_of(sh):
-            if first:
-                paths.append(("closed", rr))
-            else:
-                for ln in lines_of(LineString(rr).intersection(clip)):
-                    if LineString(ln).length > 0.01:
-                        paths.append(("open", ln))
-        first = False
-        d += 0.025
-    ordered = _order_tagged(paths)
-    prev = 0.0
-    for z in depth_layers(RELIEF_D, 0.025):
-        g2.comment(f"layer Z{z:.4f}")
-        for kind, pts in ordered:
-            if kind == "closed":
-                cut_closed(g2, pts, z, prev + 0.005, ramp_len=0.4)
-            else:
-                cut_open(g2, pts, z)
-        prev = z
-    g2.finish(os.path.join(HERE, "plaque_2_detail_sixteenth_inch.nc"))
-    jobs.append(g2)
-
-    # --- job 3: profile cut-out with tabs
-    g3 = GCode("PLAQUE 3 of 3 - cut out plaque with 1/4in (4 tabs)", T1,
-               notes + ["Re-zero Z on TOP of stock after tool change",
-                        f"Cuts {PLQ_T + 0.02:.3f} deep - use a spoilboard"])
+    g.comment("cut out - continuous ramp down, 4 tabs")
     path = plaque.buffer(R, quad_segs=16).exterior
     per = path.length
     tab_pts = [(cx, py0 - R), (cx, py0 + PLQ_H + R), (px0 - R, cy), (px0 + PLQ_W + R, cy)]
-    tab_s = [path.project(Point(p)) for p in tab_pts]
+    tab_s = [path.project(Point(p_)) for p_ in tab_pts]
     half = (TAB_W + T1['d']) / 2
     tab_top = -(PLQ_T - TAB_H)
-    def floor_fn(s):
+    def floor_fn(sv):
         for ts in tab_s:
-            dd = abs(s - ts); dd = min(dd, per - dd)
+            dd = abs(sv - ts); dd = min(dd, per - dd)
             if dd < half:
                 return tab_top
         return -99
     prev = 0.0
-    for z in depth_layers(PLQ_T + 0.02, 0.13):
-        cut_closed(g3, list(path.coords), z, prev, ramp_len=1.5,
+    for z in depth_layers(PLQ_T + 0.02, T1['doc_profile']):
+        cut_closed(g, list(path.coords), z, prev, ramp_len=2.0,
                    floor_fn=floor_fn if z < tab_top else None)
         prev = z
-    g3.finish(os.path.join(HERE, "plaque_3_cutout_quarter_inch.nc"))
-    jobs.append(g3)
+    g.finish(os.path.join(HERE, "plaque_A_6mm_background_and_cutout.nc"))
+    jobs = [g]
+
+    # --- file B: 2 mm detail, only where the 6 mm could not reach
+    g2 = GCode("PLAQUE B of 2 - 2mm: detail in tight spots", T2,
+               notes + ["Run AFTER file A. Plaque is held by tabs - do not unclamp.",
+                        "Re-zero Z on TOP of the stock - an uncut corner - after tool change"])
+    cleared = bg.buffer(-R, join_style=1).buffer(R, join_style=1)
+    rest = bg.difference(cleared.buffer(-0.003))
+    rest = unary_union([p_ for p_ in getattr(rest, "geoms", [rest]) if p_.area > 2e-5])
+    clip = rest.buffer(r + 0.01)
+    allowed2 = bg.buffer(-r + 1e-4, join_style=1)
+    segs = []
+    d = r
+    while d <= R + r:
+        for rr in rings_of(bg.buffer(-d, join_style=1)):
+            for ln in lines_of(LineString(rr).intersection(clip)):
+                if LineString(ln).length > 0.01:
+                    segs.append(ln)
+        d += T2['d'] * T2['stepover']
+    prev = 0.0
+    for z in depth_layers(RELIEF_D, T2['doc']):
+        g2.comment(f"layer Z{z:.4f}")
+        cut_opens_linked(g2, segs, z, prev, allowed2)
+        prev = z
+    g2.finish(os.path.join(HERE, "plaque_B_2mm_detail.nc"))
+    jobs.append(g2)
     return jobs, plaque, design
-
-
-def _order_tagged(paths):
-    out, cur, items = [], (0.0, 0.0), list(paths)
-    while items:
-        i = min(range(len(items)), key=lambda k: math.dist(cur, items[k][1][0]))
-        it = items.pop(i)
-        out.append(it)
-        cur = it[1][-1]
-    return out
 
 
 # ----------------------------------------------------------------- base job
@@ -390,38 +436,42 @@ def base_job():
     pitch = BASE_W / N_SLOTS
     sections = [(END_W, (BASE_L - CENTER_W) / 2),
                 ((BASE_L + CENTER_W) / 2, BASE_L - END_W)]
-    notes = [f"BASE stock {BASE_L} x {BASE_W} x {BASE_T} in (pre-cut square)",
+    notes = [f"BASE stock {BASE_L} x {BASE_W} x {BASE_T} in, pre-cut square",
              "ORIGIN X0 Y0 = FRONT-LEFT corner of stock, Z0 = TOP of stock",
              "Long side along X. Front is Y0."]
-    g = GCode("BASE - coin slots and plaque pocket (1/4in end mill)", T1, notes)
+    g = GCode("BASE - coin slots and plaque pocket, 6mm end mill", T1, notes)
 
-    # 1. coin slots: N evenly spaced per side, ramped back and forth
+    # 1. coin slots: snake order, ramping end-to-end with the tool kept down
     g.comment("COIN SLOTS")
+    jobs_ = []
     for i in range(N_SLOTS):
-        yc = pitch * (i + 0.5)
-        for xa, xb in sections:
-            x0, x1 = xa + R, xb - R
-            g.rapid_to(x0, yc)
-            g.plunge(0.02)
-            fwd = True
-            for z in depth_layers(SLOT_D, 0.0625):
-                g.feed(x1 if fwd else x0, yc, z, 50.0)
-                fwd = not fwd
-            g.feed(x1 if fwd else x0, yc, -SLOT_D, 50.0)   # flat clean-up
-            g._emit("G0", z=SAFE_Z)
+        secs = sections if i % 2 == 0 else sections[::-1]
+        jobs_ += [(pitch * (i + 0.5), xa + R, xb - R) for xa, xb in secs]
+    for yc, x0, x1 in jobs_:
+        cur = (g.x if g.x is not None else 0.0, g.y if g.y is not None else 0.0)
+        if math.dist(cur, (x1, yc)) < math.dist(cur, (x0, yc)):
+            x0, x1 = x1, x0
+        g.rapid_to(x0, yc)
+        _descend_to(g, 0.0)
+        fwd = True
+        for z in depth_layers(SLOT_D, T1['doc_slot']):
+            g.feed(x1 if fwd else x0, yc, z, T1['feed'] * 0.8)
+            fwd = not fwd
+        g.feed(x1 if fwd else x0, yc, -SLOT_D, T1['feed'] * 0.8)   # flat clean-up
+        g._emit("G0", z=SAFE_Z)
 
-    # 3. pocket for plaque in center block
+    # 2. pocket for plaque in center block
     g.comment("PLAQUE POCKET")
     pocket = rounded_rect(BASE_L / 2, BASE_W / 2, PLQ_W + 2 * POCKET_CLEAR,
                           PLQ_H + 2 * POCKET_CLEAR, PLQ_CORNER_R + POCKET_CLEAR)
+    allowed = pocket.buffer(-R + 1e-4, join_style=1)
+    rings = [rr for level in offset_pocket_rings(pocket, R, T1['d'] * T1['stepover'])
+             for rr in level]
     prev = 0.0
-    for z in depth_layers(POCKET_D, 0.125):
-        levels = offset_pocket_rings(pocket, R, 0.10)
-        for level in reversed(levels):         # inside -> out
-            for rr in level:
-                cut_closed(g, rr, z, prev + 0.01, ramp_len=1.0)
+    for z in depth_layers(POCKET_D, T1['doc_pocket']):
+        cut_rings_linked(g, rings, z, prev, allowed, ramp_len=1.0)
         prev = z
-    g.finish(os.path.join(HERE, "base_slots_pocket_quarter_inch.nc"))
+    g.finish(os.path.join(HERE, "base_slots_pocket_6mm.nc"))
     return g
 
 
@@ -475,7 +525,7 @@ def render(hm, res, path, title, crop=None):
 if __name__ == "__main__":
     pj, plaque, design = plaque_jobs()
     bj = base_job()
-    for g, fn in [(pj[0], "plaque 1"), (pj[1], "plaque 2"), (pj[2], "plaque 3"), (bj, "base")]:
+    for g, fn in [(pj[0], "plaque A"), (pj[1], "plaque B"), (bj, "base")]:
         print(f"{fn}: {len(g.lines)} lines, est. {g.run_time_min():.0f} min")
     import sys
     if "--nosim" not in sys.argv:
