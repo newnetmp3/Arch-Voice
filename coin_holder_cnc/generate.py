@@ -222,15 +222,17 @@ def ellipse(cx, cy, rx, ry, n=96):
                      cy + ry * math.sin(2 * math.pi * k / n)) for k in range(n)])
 
 
-BOW_GAP_C = 0.75   # crossing-to-bow distance; keeps ~0.2in gap between bows
+SHAFT_LEN = 3.0    # bit end to bottom of bow; keys cross mid-way between bit and bow
 
 
-def one_key(L=4.6):
+def one_key(L=None):
     """US Navy LS (Logistics Specialist) key, standing vertical:
     E-shaped comb bit at bottom (y=0, teeth opening toward +x),
     elongated rounded-rectangle bow at top."""
     sw = 0.26                                   # shaft width
     bow_len, bow_w = 1.75, 0.95                 # bow outside
+    if L is None:
+        L = SHAFT_LEN + bow_w
     wall = 0.25                                 # bow wall thickness
     # bow lies crosswise to the shaft (T-shape): long axis along local x
     ha = (bow_len - bow_w) / 2
@@ -248,7 +250,7 @@ def one_key(L=4.6):
     for yc in (bit_len * 0.30, bit_len * 0.66):
         bit = bit.difference(box(x1 - slot_depth, yc - slot_w / 2, x1 + 1, yc + slot_w / 2))
     k = unary_union([bow, shaft, bit])
-    y_cross = y_bot - bow_w / 2 - BOW_GAP_C     # keys cross just below the bows
+    y_cross = (bit_len + y_bot - bow_w / 2) / 2  # cross mid-way along the bare shaft
     return affinity.translate(k, 0, -y_cross)
 
 
